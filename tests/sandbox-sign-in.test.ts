@@ -68,6 +68,41 @@ describe("the token `claude setup-token` prints", () => {
     expect(caught).toEqual([TOKEN]);
     expect(secret.masked("Bye.", true)).toEqual({ shown: "Bye.", held: "" });
   });
+
+  const CURSOR_SHOWN_AND_TITLE = "\x1b]0;C:\\claude.exe\x07\x1b[?25h";
+
+  test("is caught whole where the terminal puts colours, modes or a title between two pieces of it, which show after it", () => {
+    for (const between of [CURSOR_SHOWN_AND_TITLE, "\x1b[?25l", "\x1b[38;5;174m", "\x1b]2;signing in\x1b\\"]) {
+      for (let cut = 1; cut < TOKEN.length; cut++) {
+        const caught: string[] = [];
+        const secret = setupTokenCaught((token) => caught.push(token));
+        const first = secret.masked(`Token: ${TOKEN.slice(0, cut)}${between}`, true);
+        expect(first).toEqual({ shown: "Token: ", held: `${TOKEN.slice(0, cut)}${between}` });
+        expect(secret.masked(`${first.held}${TOKEN.slice(cut)}\r\n`, true)).toEqual({ shown: `${MASKED_SECRET}${between}\r\n`, held: "" });
+        expect(caught).toEqual([TOKEN]);
+      }
+    }
+  });
+
+  test("waits where the output ends inside such a sequence, and shows nothing of it at any cut", () => {
+    const output = `Token: ${TOKEN.slice(0, 20)}${CURSOR_SHOWN_AND_TITLE}${TOKEN.slice(20)}\r\nBye.`;
+    for (let cut = 0; cut <= output.length; cut++) {
+      const caught: string[] = [];
+      const secret = setupTokenCaught((token) => caught.push(token));
+      const first = secret.masked(output.slice(0, cut), true);
+      const second = secret.masked(first.held + output.slice(cut), false);
+      expect(first.shown + second.shown).toBe(`Token: ${MASKED_SECRET}${CURSOR_SHOWN_AND_TITLE}\r\nBye.`);
+      expect(caught).toEqual([TOKEN]);
+    }
+  });
+
+  test("ends where the cursor moves, so what is written elsewhere is no part of it", () => {
+    for (const moved of ["\x1b[5;1H", "\x1b[2C", "\x1b[?1049l", "\r\n"]) {
+      const caught: string[] = [];
+      expect(setupTokenCaught((token) => caught.push(token)).masked(`${TOKEN}${moved}Store it safely.`, true)).toEqual({ shown: `${MASKED_SECRET}${moved}Store it safely.`, held: "" });
+      expect(caught).toEqual([TOKEN]);
+    }
+  });
 });
 
 describe("a turn the sandbox refused for want of a sandbox sign-in", () => {
