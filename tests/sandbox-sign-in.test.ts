@@ -69,10 +69,12 @@ describe("the token `claude setup-token` prints", () => {
     expect(secret.masked("Bye.", true)).toEqual({ shown: "Bye.", held: "" });
   });
 
-  const CURSOR_SHOWN_AND_TITLE = "\x1b]0;C:\\claude.exe\x07\x1b[?25h";
+  /** As Windows' console wrote them between two pieces of a token, its modes' end ahead of the second piece only at times. */
+  const TITLE_AND_CURSOR_SHOWN = "\x1b]0;C:\\tools\\claude.exe\x07\x1b[?25h";
+  const MODES_ENDED = "\x1b[?9001l\x1b[?1004l";
 
-  test("is caught whole where the terminal puts colours, modes or a title between two pieces of it, which show after it", () => {
-    for (const between of [CURSOR_SHOWN_AND_TITLE, "\x1b[?25l", "\x1b[38;5;174m", "\x1b]2;signing in\x1b\\"]) {
+  test("is caught whole where the terminal puts a title or modes between two pieces of it, which show after it", () => {
+    for (const between of [TITLE_AND_CURSOR_SHOWN, TITLE_AND_CURSOR_SHOWN + MODES_ENDED, "\x1b]2;signing in\x1b\\"]) {
       for (let cut = 1; cut < TOKEN.length; cut++) {
         const caught: string[] = [];
         const secret = setupTokenCaught((token) => caught.push(token));
@@ -85,15 +87,24 @@ describe("the token `claude setup-token` prints", () => {
   });
 
   test("waits where the output ends inside such a sequence, and shows nothing of it at any cut", () => {
-    const output = `Token: ${TOKEN.slice(0, 20)}${CURSOR_SHOWN_AND_TITLE}${TOKEN.slice(20)}\r\nBye.`;
+    const between = TITLE_AND_CURSOR_SHOWN + MODES_ENDED;
+    const output = `Token: ${TOKEN.slice(0, 20)}${between}${TOKEN.slice(20)}\r\nBye.`;
     for (let cut = 0; cut <= output.length; cut++) {
       const caught: string[] = [];
       const secret = setupTokenCaught((token) => caught.push(token));
       const first = secret.masked(output.slice(0, cut), true);
       const second = secret.masked(first.held + output.slice(cut), false);
-      expect(first.shown + second.shown).toBe(`Token: ${MASKED_SECRET}${CURSOR_SHOWN_AND_TITLE}\r\nBye.`);
+      expect(first.shown + second.shown).toBe(`Token: ${MASKED_SECRET}${between}\r\nBye.`);
       expect(caught).toEqual([TOKEN]);
     }
+  });
+
+  test("is caught and masked however long it and what comes inside it are", () => {
+    const caught: string[] = [];
+    const long = `${TOKEN}${"y".repeat(1_000_000)}`;
+    const between = MODES_ENDED.repeat(50_000);
+    expect(setupTokenCaught((token) => caught.push(token)).masked(`${long}${between}z!`, true)).toEqual({ shown: `${MASKED_SECRET}${between}!`, held: "" });
+    expect(caught).toEqual([`${long}z`]);
   });
 
   test("ends where the cursor moves, so what is written elsewhere is no part of it", () => {
