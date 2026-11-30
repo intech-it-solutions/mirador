@@ -68,16 +68,30 @@ describe("the token `claude setup-token` prints", () => {
     expect(caught).toEqual([TOKEN]);
     expect(secret.masked("Bye.", true)).toEqual({ shown: "Bye.", held: "" });
   });
+});
 
-  /** As Windows' console wrote them between two pieces of a token, its modes' end ahead of the second piece only at times. */
+describe("the token `claude setup-token` prints, as Windows' console passes it on", () => {
+  /** As it wrote them between two pieces of a token, its modes' end ahead of the second piece only at times. */
   const TITLE_AND_CURSOR_SHOWN = "\x1b]0;C:\\tools\\claude.exe\x07\x1b[?25h";
   const MODES_ENDED = "\x1b[?9001l\x1b[?1004l";
 
-  test("is caught whole where the terminal puts a title or modes between two pieces of it, which show after it", () => {
+  const signIn = (platform: NodeJS.Platform) => {
+    const caught: string[] = [];
+    return { caught, secret: setupTokenCaught((token) => caught.push(token), platform) };
+  };
+
+  /** All that shows of the output, read in two pieces cut there or whole where no cut is given, and the tokens caught. */
+  function read(output: string, platform: NodeJS.Platform, cut = output.length) {
+    const { caught, secret } = signIn(platform);
+    const first = secret.masked(output.slice(0, cut), cut < output.length);
+    const second = secret.masked(first.held + output.slice(cut), false);
+    return { shown: first.shown + second.shown, caught };
+  }
+
+  test("is caught whole where a title or modes come between two pieces of it, and they show after it", () => {
     for (const between of [TITLE_AND_CURSOR_SHOWN, TITLE_AND_CURSOR_SHOWN + MODES_ENDED, "\x1b]2;signing in\x1b\\"]) {
       for (let cut = 1; cut < TOKEN.length; cut++) {
-        const caught: string[] = [];
-        const secret = setupTokenCaught((token) => caught.push(token));
+        const { caught, secret } = signIn("win32");
         const first = secret.masked(`Token: ${TOKEN.slice(0, cut)}${between}`, true);
         expect(first).toEqual({ shown: "Token: ", held: `${TOKEN.slice(0, cut)}${between}` });
         expect(secret.masked(`${first.held}${TOKEN.slice(cut)}\r\n`, true)).toEqual({ shown: `${MASKED_SECRET}${between}\r\n`, held: "" });
@@ -86,32 +100,55 @@ describe("the token `claude setup-token` prints", () => {
     }
   });
 
-  test("waits where the output ends inside such a sequence, and shows nothing of it at any cut", () => {
+  test("is caught whole at every cut of the output, inside a sequence too, and what comes before it shows before it", () => {
     const between = TITLE_AND_CURSOR_SHOWN + MODES_ENDED;
-    const output = `Token: ${TOKEN.slice(0, 20)}${between}${TOKEN.slice(20)}\r\nBye.`;
+    const output = `${between}Token: ${between}${TOKEN.slice(0, 20)}${between}${TOKEN.slice(20)}\r\nBye.`;
     for (let cut = 0; cut <= output.length; cut++) {
-      const caught: string[] = [];
-      const secret = setupTokenCaught((token) => caught.push(token));
-      const first = secret.masked(output.slice(0, cut), true);
-      const second = secret.masked(first.held + output.slice(cut), false);
-      expect(first.shown + second.shown).toBe(`Token: ${MASKED_SECRET}${between}\r\nBye.`);
-      expect(caught).toEqual([TOKEN]);
+      expect(read(output, "win32", cut)).toEqual({ shown: `${between}Token: ${between}${MASKED_SECRET}${between}\r\nBye.`, caught: [TOKEN] });
+    }
+  });
+
+  test("is caught and masked where a sequence, whole or cut short, ends all the output there is", () => {
+    expect(read(`${TOKEN}${TITLE_AND_CURSOR_SHOWN}`, "win32")).toEqual({ shown: `${MASKED_SECRET}${TITLE_AND_CURSOR_SHOWN}`, caught: [TOKEN] });
+    expect(read(`${TOKEN}\x1b]0;C:\\tools`, "win32")).toEqual({ shown: `${MASKED_SECRET}\x1b]0;C:\\tools`, caught: [TOKEN] });
+  });
+
+  test("is caught and masked in a title, also at every cut", () => {
+    for (const platform of ["win32", "linux", "darwin"] as const) {
+      for (const titled of [`\x1b]0;${TOKEN}\x07Bye.`, `\x1b]2;Token ${TOKEN}\x1b\\Bye.`, `\x1b]0;${TOKEN}`]) {
+        for (let cut = 0; cut <= titled.length; cut++) expect(read(titled, platform, cut)).toEqual({ shown: titled.replace(TOKEN, MASKED_SECRET), caught: [TOKEN] });
+      }
+    }
+  });
+
+  test("a sequence cut short with no token loses nothing: the next output shows it whole", () => {
+    for (const [cutShort, rest] of [["\x1b", "[2J"], ["\x1b]0;C:\\tools", "\\claude.exe\x07"], ["\x1b[?10", "49h"]] as const) {
+      const { caught, secret } = signIn("win32");
+      const first = secret.masked(`Hello${cutShort}`, true);
+      const second = secret.masked(`${first.held}${rest}Bye.`, true);
+      expect([first.shown + second.shown, second.held, caught]).toEqual([`Hello${cutShort}${rest}Bye.`, "", []]);
+      expect(read(`Hello${cutShort}`, "win32")).toEqual({ shown: `Hello${cutShort}`, caught: [] });
     }
   });
 
   test("is caught and masked however long it and what comes inside it are", () => {
-    const caught: string[] = [];
     const long = `${TOKEN}${"y".repeat(1_000_000)}`;
     const between = MODES_ENDED.repeat(50_000);
-    expect(setupTokenCaught((token) => caught.push(token)).masked(`${long}${between}z!`, true)).toEqual({ shown: `${MASKED_SECRET}${between}!`, held: "" });
-    expect(caught).toEqual([`${long}z`]);
+    expect(read(`${long}${between}z!`, "win32")).toEqual({ shown: `${MASKED_SECRET}${between}!`, caught: [`${long}z`] });
   });
 
   test("ends where the cursor moves, so what is written elsewhere is no part of it", () => {
     for (const moved of ["\x1b[5;1H", "\x1b[2C", "\x1b[?1049l", "\r\n"]) {
-      const caught: string[] = [];
-      expect(setupTokenCaught((token) => caught.push(token)).masked(`${TOKEN}${moved}Store it safely.`, true)).toEqual({ shown: `${MASKED_SECRET}${moved}Store it safely.`, held: "" });
+      expect(read(`${TOKEN}${moved}Store it safely.`, "win32")).toEqual({ shown: `${MASKED_SECRET}${moved}Store it safely.`, caught: [TOKEN] });
+    }
+  });
+
+  test("ends at any sequence off Windows, where it is caught at once", () => {
+    for (const platform of ["linux", "darwin"] as const) {
+      const { caught, secret } = signIn(platform);
+      expect(secret.masked(`Token: ${TOKEN}\x1b[?25h`, true)).toEqual({ shown: `Token: ${MASKED_SECRET}\x1b[?25h`, held: "" });
       expect(caught).toEqual([TOKEN]);
+      expect(secret.masked("Hello\x1b", true)).toEqual({ shown: "Hello\x1b", held: "" });
     }
   });
 });
