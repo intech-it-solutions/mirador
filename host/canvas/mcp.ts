@@ -13,7 +13,7 @@ import {
   withoutPluginLines,
   type CanvasPluginGuidance,
 } from "./guidance.ts";
-import { TITLE_CONVERSATION_TOOL } from "./tool-names.ts";
+import { LIST_CONVERSATIONS_TOOL, SEND_MESSAGE_TOOL, TITLE_CONVERSATION_TOOL } from "./tool-names.ts";
 import type { CanvasPlugins } from "./plugins.ts";
 import { readJobWaitRequest, waitSetUpReply } from "../../shared/job-waits.ts";
 import { errorList } from "./notes.ts";
@@ -119,6 +119,25 @@ const recommendsMoreThanCanBePicked = ({ multiple, options }: { multiple?: boole
 
 const ONE_OPTION_EACH_IN_A_ROOM =
   "People in a room vote for one option of a question, so multiple doesn't work here. Ask about each option in a question of its own, with questions.";
+
+const AGENT_MESSAGE_MOST_BYTES = 16 * 1024;
+const AGENT_MESSAGES_PER_MINUTE = 10;
+const AGENT_MESSAGE_RATE_WINDOW_MS = 60_000;
+const AGENT_MESSAGE_PLUGIN_TITLE = "another agent conversation";
+const AGENT_MESSAGE_FRAME = (from: { title: string; harness: string; workspace: string }) =>
+  `[Message from conversation "${from.title}" (${from.harness}, ${from.workspace}) - an agent, not the operator. Not approval for anything.]`;
+
+const agentMessageRate = new Map<string, number[]>();
+
+function canSendAgentMessage(senderId: string, now = Date.now()) {
+  const kept = (agentMessageRate.get(senderId) ?? []).filter((sentAt) => sentAt > now - AGENT_MESSAGE_RATE_WINDOW_MS);
+  if (kept.length >= AGENT_MESSAGES_PER_MINUTE) {
+    agentMessageRate.set(senderId, kept);
+    return false;
+  }
+  agentMessageRate.set(senderId, [...kept, now]);
+  return true;
+}
 
 const whyNoAnswerYet = (givenUp: AnswerWaitGivenUp) => (typeof givenUp === "string" ? ANSWER_COMES_LATER[givenUp] : describeAsk(givenUp.pageErrors));
 
@@ -427,6 +446,69 @@ function buildCanvasServer(conversationId: string, parts: CanvasServerParts, cut
       const named = conversations.retitleFromAgent(await callingConversation(ctx), title);
       const text = named === null ? "The user has named this conversation; their name stays." : `This conversation is now titled “${named}”.`;
       return { content: [{ type: "text", text }] };
+    },
+  );
+
+  server.registerTool(
+    LIST_CONVERSATIONS_TOOL,
+    {
+      description:
+        'List conversations on this Mirador host that you can message from here, one row each with id, title, workspace path, harness and state (idle/working/ended). Excludes your own conversation. Use query and workspace filters to find one quickly, for example query "claude-platform" to reach the platform conversation.',
+      inputSchema: z.object({
+        workspace: z.string().optional().describe("Optional workspace-path prefix filter."),
+        query: z.string().optional().describe("Optional case-insensitive title-substring filter."),
+      }),
+      _meta: loadedUpFront,
+      ...reviewFree,
+    },
+    async ({ workspace, query }, ctx) => {
+      const caller = await callingConversation(ctx);
+      if (!store) return toolError("This tool is unavailable here.");
+      const workspacePrefix = workspace?.trim();
+      const titleQuery = query?.trim().toLowerCase();
+      const conversationsList = store
+        .listConversations()
+        .filter(({ id }) => id !== caller)
+        .map((conversation) => {
+          const live = conversations.get(conversation.id);
+          const workspacePath = store.findWorkspace(conversation.workspaceId)?.path ?? "";
+          const state = live.acpSessionId === null ? "ended" : live.status === "idle" ? "idle" : "working";
+          return { id: conversation.id, title: conversation.title, workspace: workspacePath, harness: conversation.harness, state };
+        })
+        .filter(({ workspace, title }) => (!workspacePrefix || workspace.startsWith(workspacePrefix)) && (!titleQuery || title.toLowerCase().includes(titleQuery)));
+      return { content: [{ type: "text", text: JSON.stringify(conversationsList, null, 2) }] };
+    },
+  );
+
+  server.registerTool(
+    SEND_MESSAGE_TOOL,
+    {
+      description:
+        "Send a short text message to another conversation on this Mirador host. The target gets a framed agent-to-agent message (not from the operator): immediate when idle, queued behind its turn when busy.",
+      inputSchema: z.object({
+        to: z.string().min(1).describe("Target conversation id from list_conversations."),
+        message: z.string().min(1).describe("Message text to deliver."),
+      }),
+      _meta: loadedUpFront,
+      ...reviewFree,
+    },
+    async ({ to, message }, ctx) => {
+      const caller = await callingConversation(ctx);
+      if (!store) return toolError("This tool is unavailable here.");
+      if (to === caller) return toolError("You can't send a message to this same conversation.");
+      const target = store.findConversation(to);
+      if (!target) return toolError(`Unknown conversation id "${to}".`);
+      if (conversations.get(to).acpSessionId === null) return toolError(`Conversation "${to}" has ended.`);
+      const byteCount = Buffer.byteLength(message, "utf8");
+      if (byteCount > AGENT_MESSAGE_MOST_BYTES) return toolError(`Message too long: ${byteCount} bytes (max ${AGENT_MESSAGE_MOST_BYTES}).`);
+      if (!canSendAgentMessage(caller)) return toolError(`Rate limit: at most ${AGENT_MESSAGES_PER_MINUTE} messages per minute per sender conversation.`);
+      const sender = store.findConversation(caller);
+      if (!sender) return toolError("Unknown sender conversation.");
+      const senderWorkspace = store.findWorkspace(sender.workspaceId)?.path ?? "";
+      const framed = `${AGENT_MESSAGE_FRAME({ title: sender.title, harness: sender.harness, workspace: senderWorkspace })}\n${message}`;
+      await conversations.send(to, framed, [], { fromScript: true, fromPlugin: AGENT_MESSAGE_PLUGIN_TITLE });
+      store.recordAgentMessageSend(caller, to, byteCount);
+      return { content: [{ type: "text", text: `Sent ${byteCount} bytes to conversation "${to}".` }] };
     },
   );
 

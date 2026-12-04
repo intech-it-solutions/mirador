@@ -1940,13 +1940,15 @@ describe("a room conversation's canvas tools", () => {
     rooms.write(room.id, ownerId, "@Builder go", ["p1"], null);
     expect(await toolNames(conversationOf("p1"))).toEqual(ROOM_TOOLS);
     const instructions = await instructionsOf(conversationOf("p1"));
-    ["when_done", "title_conversation", "usage_stats", "plan_usage", "land", "plugin_install", "app_open"].forEach((tool) => expect(instructions).not.toContain(tool));
+    ["when_done", "title_conversation", "usage_stats", "plan_usage", "list_conversations", "send_message", "land", "plugin_install", "app_open"].forEach((tool) =>
+      expect(instructions).not.toContain(tool),
+    );
   });
 
   test("leave a conversation in no room its own tools", async () => {
     const { store, toolNames } = machineWithRooms();
     const own = store.insertConversation(conversationIn(undefined, "w1", { harness: "opencode", profileId: "p1" }, "Mine"));
-    expect(await toolNames(own.id)).toEqual(["show", "ask", "when_done", "title_conversation", "usage_stats", "plan_usage"]);
+    expect(await toolNames(own.id)).toEqual(["show", "ask", "when_done", "title_conversation", "list_conversations", "send_message", "usage_stats", "plan_usage"]);
   });
 
   test("serve only calls they can tell come from their own conversation, a room's or the owner's, whichever server opencode sends them to", async () => {
@@ -1961,7 +1963,7 @@ describe("a room conversation's canvas tools", () => {
     const from = (sessionId: string) => ({ "ai.opencode/sessionID": sessionId });
     const unknownCaller = { text: "Mirador knows no conversation of the session this call came from, so the canvas ran nothing.", isError: true };
     const callerElsewhere = { text: "This canvas server serves only its own conversation, and this call came from another, so the canvas ran nothing.", isError: true };
-    const validCalls = { when_done: { pid: 1 }, title_conversation: { title: "Renamed by a room" }, usage_stats: {}, plan_usage: {} };
+    const validCalls = { when_done: { pid: 1 }, title_conversation: { title: "Renamed by a room" }, list_conversations: {}, send_message: { to: own.id, message: "hello" }, usage_stats: {}, plan_usage: {} };
     for (const [tool, args] of Object.entries(validCalls)) expect(await callTool(own.id, tool, args, from("room-session"))).toEqual(callerElsewhere);
     expect(await callTool(builder, ROOM_HISTORY_TOOL, {}, from("own-session"))).toEqual(callerElsewhere);
     expect(await callTool(builder, ROOM_HISTORY_TOOL, {}, from("unknown-session"))).toEqual(unknownCaller);

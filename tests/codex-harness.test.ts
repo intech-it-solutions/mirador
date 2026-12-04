@@ -18,14 +18,14 @@ const codexProfile = { id: "p-codex-1234", name: "Codex", harness: "codex", envi
 function folderWithCodex() {
   const folder = mkdtempSync(join(tmpdir(), "mirador-codex-"));
   const program = join(folder, process.platform === "win32" ? "codex.exe" : "codex");
-  writeFileSync(program, "");
+  writeFileSync(program, process.platform === "win32" ? "" : "#!/bin/sh\nexit 0\n");
   chmodSync(program, 0o755);
   return { folder, program };
 }
 
-test("Codex runs as codex-acp on the host's Bun, with the profile's environment and the user's codex", () => {
+test("Codex runs as codex-acp on the host's Bun, with the profile's environment and CODEX_PATH from the profile", () => {
   const { folder, program } = folderWithCodex();
-  const spec = harnessSpec({ ...codexProfile, environment: `CODEX_HOME=/tmp/codex-work\nPATH=${folder}` }, "");
+  const spec = harnessSpec({ ...codexProfile, environment: `CODEX_HOME=/tmp/codex-work\nCODEX_PATH=${program}\nPATH=${folder}` }, "");
   expect(spec.command).toEqual([process.execPath, expect.stringMatching(/@agentclientprotocol[/\\]codex-acp[/\\]dist[/\\]index\.js$/)]);
   expect(spec.environment.CODEX_HOME).toBe("/tmp/codex-work");
   expect(spec.environment.CODEX_PATH).toBe(program);

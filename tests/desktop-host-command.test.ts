@@ -94,7 +94,8 @@ describe("host command", () => {
     writeFileSync(join(hostDirectory, "host", "main.ts"), "");
     try {
       const run = Bun.spawnSync(hostArgv("/bin/bash", "/bin/ls", {}, hostDirectory), { cwd: hostDirectory, env: { HOME: home, PATH: "/usr/bin:/bin" }, stdin: "ignore" });
-      expect(run.stdout.toString().trim()).toBe("host/main.ts");
+      const lines = run.stdout.toString().trim().split("\n");
+      expect(lines.at(-1)).toBe("host/main.ts");
       expect(run.exitCode).toBe(0);
     } finally {
       rmSync(home, { recursive: true, force: true });

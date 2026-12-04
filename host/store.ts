@@ -145,6 +145,12 @@ const schema = `
   CREATE TABLE IF NOT EXISTS job_waits (
     id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
     job TEXT NOT NULL, ssh_host TEXT, message TEXT NOT NULL, resume INTEGER NOT NULL, since INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS agent_message_sends (
+    sender_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    recipient_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    sent_at INTEGER NOT NULL,
+    byte_count INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS agent_message_sends_by_sender_time ON agent_message_sends (sender_id, sent_at);
   CREATE TABLE IF NOT EXISTS running_turns (
     conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE);
   CREATE TABLE IF NOT EXISTS loaded_plugins (
@@ -796,6 +802,13 @@ export interface BroughtTask {
   /** Once answered: what went back to the room's machine. */
   answer: string | null;
   ended: BroughtAnswerEnd | null;
+}
+
+export interface AgentMessageSend {
+  senderId: string;
+  recipientId: string;
+  sentAt: number;
+  byteCount: number;
 }
 
 const broughtTaskColumns = "id, machine_id AS machineId, task_id AS taskId, brought_id AS broughtId, state, by_name AS byName, by_role AS byRole, text, image_ids AS imageIds, at, answer, ended";
@@ -1497,6 +1510,16 @@ export class Store {
       .query("SELECT * FROM conversations ORDER BY created_at")
       .all()
       .map((row) => toConversation(row as ConversationRow));
+  }
+
+  recordAgentMessageSend(senderId: string, recipientId: string, byteCount: number, sentAt = Date.now()) {
+    this.db.query("INSERT INTO agent_message_sends (sender_id, recipient_id, sent_at, byte_count) VALUES (?, ?, ?, ?)").run(senderId, recipientId, sentAt, byteCount);
+  }
+
+  listAgentMessageSends(): AgentMessageSend[] {
+    return this.db
+      .query("SELECT sender_id AS senderId, recipient_id AS recipientId, sent_at AS sentAt, byte_count AS byteCount FROM agent_message_sends ORDER BY sent_at")
+      .all() as AgentMessageSend[];
   }
 
   hasConversation(id: string): boolean {
